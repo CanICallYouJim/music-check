@@ -18,6 +18,7 @@ func updateCommand(args []string) (bool, error) {
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
 	result := flags.String("result", "", "JSON result path")
 	refresh := flags.Bool("refresh", false, "Проверить GitHub при наличии готовой версии")
+	stopFile := flags.String("stop-file", "", "Файл сигнала остановки")
 	if err := flags.Parse(args[1:]); err != nil {
 		return true, err
 	}
@@ -26,6 +27,8 @@ func updateCommand(args []string) (bool, error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	ctx, stopWatch := watchStopFile(ctx, *stopFile)
+	defer stopWatch()
 	var response any
 	var err error
 	if args[0] == "--update-status" {
@@ -69,7 +72,11 @@ func updateCommand(args []string) (bool, error) {
 }
 
 func startUpdatedApp(target string) error {
-	cmd := exec.Command(target)
+	return startUpdatedAppArgs(target, nil)
+}
+
+func startUpdatedAppArgs(target string, args []string) error {
+	cmd := exec.Command(target, args...)
 	cmd.Env = os.Environ()
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("запуск обновления: %w", err)

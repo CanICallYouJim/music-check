@@ -663,6 +663,10 @@ final class CheckApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCombo
         }
         report.isEnabled = reportURL != nil
         if logWriteFailed { status.stringValue += " Журнал не сохранён; подробности доступны в этом окне." }
+        if let result, !result.interrupted, result.report_interrupted != true, result.error.isEmpty,
+           (result.errors > 0 || result.warnings > 0 || result.incomplete > 0), let reportURL {
+            NSWorkspace.shared.open(reportURL)
+        }
         if quitAfterStop { NSApp.reply(toApplicationShouldTerminate: true) }
     }
     @objc private func cancel() {

@@ -53,3 +53,17 @@ func TestBrandAnimationAsset(t *testing.T) {
 		t.Fatal("the brand animation is static")
 	}
 }
+
+func TestCSharpFilesArePureASCII(t *testing.T) {
+	for _, name := range []string{"BrandControl.cs", "FolderDropZone.cs", "LauncherRunner.cs"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for i, b := range data {
+			if b >= 128 {
+				t.Fatalf("%s contains non-ASCII byte 0x%02x at offset %d (PS 5.1 Add-Type uses ANSI codepage without BOM)", name, b, i)
+			}
+		}
+	}
+}

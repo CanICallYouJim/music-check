@@ -496,21 +496,30 @@ var errCancelled = errors.New("выбор отменён")
 
 func main() {
 	if handled, err := updateCommand(os.Args[1:]); handled {
+		if errors.Is(err, context.Canceled) {
+			os.Exit(2)
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
-	if len(os.Args) == 1 {
+	isGUILaunch, guiFolder, guiRecursive := parseGUILaunchArgs(os.Args[1:])
+	if isGUILaunch {
+		if tryRestoreOriginalLauncher(os.Args[1:]) {
+			return
+		}
 		if target, err := cachedUpdateTarget(); err == nil && target != "" {
-			if err = startUpdatedApp(target); err == nil {
+			selfExe, _ := os.Executable()
+			handoffArgs := buildGUIHandoffArgs(selfExe, os.Getpid(), guiFolder, guiRecursive)
+			if err = startUpdatedAppArgs(target, handoffArgs); err == nil {
 				return
 			}
 		}
 	}
 	configureConsole()
-	if len(os.Args) == 1 {
+	if isGUILaunch {
 		acquired, err := acquireGUIInstance()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -521,7 +530,10 @@ func main() {
 		}
 		defer func() { releaseGUIInstance() }()
 		if runtime.GOOS == "windows" {
-			runFolderSession(run, os.Stdin, os.Stdout, os.Stderr)
+			if err = runWindowsGUI(guiFolder, guiRecursive); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
 			return
 		}
 	}
