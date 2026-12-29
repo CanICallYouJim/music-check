@@ -97,6 +97,36 @@ func readLnkDir(dir string, maxDepth int, out *[]string) {
 	}
 }
 
+func desktopDirs() []string {
+	var dirs []string
+	seen := map[string]struct{}{}
+	add := func(dir string) {
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		resolved := clean
+		if eval, err := filepath.EvalSymlinks(clean); err == nil && eval != "" {
+			resolved = filepath.Clean(eval)
+		}
+		key := strings.ToLower(resolved)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		dirs = append(dirs, clean)
+	}
+	if profile := os.Getenv("USERPROFILE"); profile != "" {
+		add(filepath.Join(profile, "Desktop"))
+	}
+	for _, env := range []string{"OneDrive", "OneDriveConsumer", "OneDriveCommercial"} {
+		if od := os.Getenv(env); od != "" {
+			add(filepath.Join(od, "Desktop"))
+		}
+	}
+	return dirs
+}
+
 func readShortcutFiles() []string {
 	var files []string
 	seenDir := map[string]struct{}{}
@@ -112,16 +142,8 @@ func readShortcutFiles() []string {
 		seenDir[key] = struct{}{}
 		readLnkDir(clean, depth, &files)
 	}
-	if profile := os.Getenv("USERPROFILE"); profile != "" {
-		addDir(filepath.Join(profile, "Desktop"), 0)
-	}
-	for _, env := range []string{"OneDrive", "OneDriveConsumer", "OneDriveCommercial"} {
-		if od := os.Getenv(env); od != "" {
-			addDir(filepath.Join(od, "Desktop"), 0)
-		}
-	}
-	if pub := os.Getenv("PUBLIC"); pub != "" {
-		addDir(filepath.Join(pub, "Desktop"), 0)
+	for _, dir := range desktopDirs() {
+		addDir(dir, 0)
 	}
 	if appData := os.Getenv("APPDATA"); appData != "" {
 		addDir(filepath.Join(appData, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar"), 0)
@@ -218,13 +240,14 @@ func tryRestoreOriginalLauncher(args []string) bool {
 		return false
 	}
 	restorePath, parentPID, forwardArgs := stripRestoreArgs(args)
+	restorePath = sanitizeRestorePath(restorePath, cacheRoot)
 	if restorePath == "" {
 		pid, parentPath := parentProcessInfo()
 		if parentPID == 0 {
 			parentPID = int(pid)
 		}
 		if isOwnLauncherExecutable(parentPath, cacheRoot, releaseRepository) {
-			restorePath = parentPath
+			restorePath = filepath.Clean(parentPath)
 		}
 	}
 	if parentPID > 0 {
@@ -233,33 +256,38 @@ func tryRestoreOriginalLauncher(args []string) bool {
 
 	var replaced []string
 	seen := map[string]struct{}{}
-	primaryExplicit := restorePath != "" && !isPathInsideDir(cacheRoot, restorePath)
-	if primaryExplicit {
-		clean := filepath.Clean(restorePath)
-		seen[strings.ToLower(clean)] = struct{}{}
-		if replaceWithRetry(selfExe, clean, 10) != nil {
+	if restorePath != "" {
+		seen[strings.ToLower(restorePath)] = struct{}{}
+		if replaceWithRetry(selfExe, restorePath, 10) != nil {
 			return false
 		}
-		restorePath = clean
-		replaced = append(replaced, clean)
+		replaced = append(replaced, restorePath)
 	}
 
-	for _, cand := range discoverShortcutLauncherTargets(cacheRoot) {
-		key := strings.ToLower(cand)
+	replaceCandidate := func(cand string) {
+		clean := filepath.Clean(cand)
+		key := strings.ToLower(clean)
 		if _, ok := seen[key]; ok {
-			continue
+			return
 		}
 		seen[key] = struct{}{}
 		tries := 2
 		if restorePath == "" {
 			tries = 10
 		}
-		if replaceWithRetry(selfExe, cand, tries) == nil {
-			replaced = append(replaced, cand)
+		if replaceWithRetry(selfExe, clean, tries) == nil {
+			replaced = append(replaced, clean)
 			if restorePath == "" {
-				restorePath = cand
+				restorePath = clean
 			}
 		}
+	}
+
+	for _, cand := range discoverShortcutLauncherTargets(cacheRoot) {
+		replaceCandidate(cand)
+	}
+	for _, cand := range discoverDirectLauncherTargetsInDirs(desktopDirs(), cacheRoot, releaseRepository, seen) {
+		replaceCandidate(cand)
 	}
 
 	if len(replaced) == 0 || restorePath == "" {

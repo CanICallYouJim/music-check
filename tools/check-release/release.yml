@@ -57,6 +57,7 @@ jobs:
       - name: Test startup, real dialog, history and updater
         shell: pwsh
         run: |
+          $env:MUSIC_CHECK_TEST_EXE = (Resolve-Path 'dist/Music-check-Windows.exe').Path
           go -C tools/windows-check test -short -count=1 -timeout 5m ./...
       - uses: actions/upload-artifact@v4
         with:

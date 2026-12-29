@@ -512,20 +512,23 @@ func main() {
 		}
 		if target, err := cachedUpdateTarget(); err == nil && target != "" {
 			selfExe, _ := os.Executable()
+			if cacheRoot, cacheErr := updateCacheRoot(); cacheErr == nil {
+				selfExe = sanitizeRestorePath(selfExe, cacheRoot)
+			}
 			handoffArgs := buildGUIHandoffArgs(selfExe, os.Getpid(), guiFolder, guiRecursive)
 			if err = startUpdatedAppArgs(target, handoffArgs); err == nil {
 				return
 			}
 		}
 	}
-	configureConsole()
 	if isGUILaunch {
 		acquired, err := acquireGUIInstance()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			reportDialogError(err)
 			return
 		}
 		if !acquired {
+			activateExistingGUI()
 			return
 		}
 		defer func() { releaseGUIInstance() }()
@@ -537,6 +540,7 @@ func main() {
 			return
 		}
 	}
+	configureConsole()
 	err := run()
 	if len(os.Args) > 1 {
 		if err != nil {

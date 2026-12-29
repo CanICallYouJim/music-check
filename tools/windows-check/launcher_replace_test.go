@@ -108,6 +108,99 @@ func TestUpdateLauncherReplaceOwnExecutableCheck(t *testing.T) {
 	}
 }
 
+func TestSanitizeRestorePath(t *testing.T) {
+	root := t.TempDir()
+	cacheRoot := filepath.Join(root, "updates")
+	cachedExe := filepath.Join(cacheRoot, "1.0.6", "Music-check-Windows.exe")
+	desktopExe := filepath.Join(root, "Desktop", "Music-check-Windows.exe")
+	uncleanDesktop := filepath.Join(root, "Desktop", ".", "Music-check-Windows.exe")
+
+	cases := []struct {
+		name        string
+		restorePath string
+		cacheRoot   string
+		want        string
+	}{
+		{"empty", "", cacheRoot, ""},
+		{"relative", "Music-check-Windows.exe", cacheRoot, ""},
+		{"relative_subdir", filepath.Join("Desktop", "Music-check-Windows.exe"), cacheRoot, ""},
+		{"inside_cache", cachedExe, cacheRoot, ""},
+		{"cache_root_itself", cacheRoot, cacheRoot, ""},
+		{"outside_cache", desktopExe, cacheRoot, desktopExe},
+		{"unclean_outside_cache", uncleanDesktop, cacheRoot, desktopExe},
+		{"empty_cache_root", desktopExe, "", desktopExe},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeRestorePath(tc.restorePath, tc.cacheRoot); got != tc.want {
+				t.Fatalf("sanitizeRestorePath(%q, %q) = %q, want %q", tc.restorePath, tc.cacheRoot, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDiscoverDirectLauncherTargetsInDirs(t *testing.T) {
+	root := t.TempDir()
+	desktop := filepath.Join(root, "Desktop")
+	nested := filepath.Join(desktop, "Subfolder")
+	cacheRoot := filepath.Join(root, "updates")
+	if err := os.MkdirAll(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	ownPayload := append([]byte("MZ"), []byte("marker-"+releaseRepository+"-end")...)
+	ownExe := filepath.Join(desktop, "Music-check-Windows.exe")
+	if err := os.WriteFile(ownExe, ownPayload, 0755); err != nil {
+		t.Fatal(err)
+	}
+	skippedExe := filepath.Join(desktop, "Already-Replaced.exe")
+	if err := os.WriteFile(skippedExe, ownPayload, 0755); err != nil {
+		t.Fatal(err)
+	}
+	hugeExe := filepath.Join(desktop, "Oversized.exe")
+	if err := os.WriteFile(hugeExe, ownPayload, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(hugeExe, maxDirectLauncherSize+1); err != nil {
+		t.Fatal(err)
+	}
+	for _, ignored := range []struct {
+		path string
+		data []byte
+	}{
+		{filepath.Join(desktop, "foreign.exe"), []byte("MZother-app")},
+		{filepath.Join(desktop, ".update-12345.exe"), ownPayload},
+		{filepath.Join(desktop, "Music-check.old.exe"), ownPayload},
+		{filepath.Join(desktop, "Music-check.exe.old.1234"), ownPayload},
+		{filepath.Join(desktop, "notes.txt"), ownPayload},
+		{filepath.Join(desktop, "Music-check.lnk"), ownPayload},
+		{filepath.Join(nested, "nested.exe"), ownPayload},
+		{filepath.Join(cacheRoot, "cached.exe"), ownPayload},
+	} {
+		if err := os.WriteFile(ignored.path, ignored.data, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirs := []string{"", desktop, desktop, cacheRoot, filepath.Join(root, "missing")}
+	if runtime.GOOS != "windows" {
+		_ = os.Symlink(ownExe, filepath.Join(desktop, "link.exe"))
+		desktopAlias := filepath.Join(root, "OneDriveDesktop")
+		if err := os.Symlink(desktop, desktopAlias); err == nil {
+			dirs = append(dirs, desktopAlias)
+		}
+	}
+
+	skip := map[string]struct{}{skippedExe: {}}
+	got := discoverDirectLauncherTargetsInDirs(dirs, cacheRoot, releaseRepository, skip)
+	want := []string{ownExe}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discoverDirectLauncherTargetsInDirs = %#v, want %#v", got, want)
+	}
+}
+
 func TestUpdateLauncherReplaceStripAndGUIArgs(t *testing.T) {
 	path, pid, rest := stripRestoreArgs([]string{"--restore-launcher", `C:\App\Music.exe`, "--parent-pid", "4242", "--gui-folder", `D:\Music`, "--gui-recursive=false"})
 	if path != `C:\App\Music.exe` || pid != 4242 || len(rest) != 3 || rest[0] != "--gui-folder" || rest[1] != `D:\Music` || rest[2] != "--gui-recursive=false" {

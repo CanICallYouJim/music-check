@@ -82,6 +82,19 @@ func fileContainsBytes(path string, needle []byte) bool {
 	}
 }
 
+const maxDirectLauncherSize = 200 << 20
+
+func sanitizeRestorePath(restorePath, cacheRoot string) string {
+	if restorePath == "" || !filepath.IsAbs(restorePath) {
+		return ""
+	}
+	clean := filepath.Clean(restorePath)
+	if cacheRoot != "" && isPathInsideDir(cacheRoot, clean) {
+		return ""
+	}
+	return clean
+}
+
 func isOwnLauncherExecutable(candidatePath, cacheRoot, repoMarker string) bool {
 	if candidatePath == "" || repoMarker == "" || !filepath.IsAbs(candidatePath) {
 		return false
@@ -93,6 +106,67 @@ func isOwnLauncherExecutable(candidatePath, cacheRoot, repoMarker string) bool {
 		return false
 	}
 	return fileContainsBytes(candidatePath, []byte(repoMarker))
+}
+
+func discoverDirectLauncherTargetsInDirs(dirs []string, cacheRoot, repoMarker string, skip map[string]struct{}) []string {
+	if repoMarker == "" {
+		return nil
+	}
+	skipSet := make(map[string]struct{}, len(skip))
+	for path := range skip {
+		if path != "" {
+			skipSet[strings.ToLower(filepath.Clean(path))] = struct{}{}
+		}
+	}
+	seenDir := map[string]struct{}{}
+	seenTarget := map[string]struct{}{}
+	var targets []string
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		cleanDir := filepath.Clean(dir)
+		resolvedDir := cleanDir
+		if eval, err := filepath.EvalSymlinks(cleanDir); err == nil && eval != "" {
+			resolvedDir = filepath.Clean(eval)
+		}
+		dirKey := strings.ToLower(resolvedDir)
+		if _, ok := seenDir[dirKey]; ok {
+			continue
+		}
+		seenDir[dirKey] = struct{}{}
+		entries, err := os.ReadDir(cleanDir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
+				continue
+			}
+			name := entry.Name()
+			lower := strings.ToLower(name)
+			if !strings.HasSuffix(lower, ".exe") || strings.HasPrefix(lower, ".update-") || strings.Contains(lower, ".old") {
+				continue
+			}
+			cand := filepath.Clean(filepath.Join(cleanDir, name))
+			key := strings.ToLower(cand)
+			if _, ok := skipSet[key]; ok {
+				continue
+			}
+			if _, ok := seenTarget[key]; ok {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil || info.Size() > maxDirectLauncherSize {
+				continue
+			}
+			if isOwnLauncherExecutable(cand, cacheRoot, repoMarker) {
+				seenTarget[key] = struct{}{}
+				targets = append(targets, cand)
+			}
+		}
+	}
+	return targets
 }
 
 func replaceExecutableFile(sourcePath, targetPath string) error {
